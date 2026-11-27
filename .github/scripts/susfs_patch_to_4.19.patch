@@ -75,10 +75,10 @@ diff -ruN bakasu/kernel_xiaomi_sm6225-Kuroha-BakaSU/drivers/input/input.c susfs/
 diff -ruN bakasu/kernel_xiaomi_sm6225-Kuroha-BakaSU/fs/Makefile susfs/kernel_xiaomi_sm6225-Kuroha-BakaSU-SUSFS/fs/Makefile
 --- a/fs/Makefile	2026-11-14 04:29:13.000000000 +0000
 +++ b/fs/Makefile	2026-11-01 18:58:41.000000000 +0000
-@@ -137,3 +137,4 @@
+@@ -134,3 +134,4 @@
+ obj-$(CONFIG_PSTORE)		+= pstore/
+ obj-$(CONFIG_EFIVAR_FS)		+= efivarfs/
  obj-$(CONFIG_EROFS_FS)		+= erofs/
- 
- obj-$(CONFIG_NOMOUNT) += nomount/
 +obj-$(CONFIG_KSU_SUSFS) += susfs.o
 diff -ruN bakasu/kernel_xiaomi_sm6225-Kuroha-BakaSU/fs/fuse/backing.c susfs/kernel_xiaomi_sm6225-Kuroha-BakaSU-SUSFS/fs/fuse/backing.c
 --- a/fs/fuse/backing.c	2026-11-14 04:29:13.000000000 +0000
