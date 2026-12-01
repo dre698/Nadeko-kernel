@@ -6,6 +6,7 @@
 #define pr_fmt(fmt) "simple_lmk: " fmt
 
 #include <linux/delay.h>
+#include <linux/init.h>
 #include <linux/freezer.h>
 #include <linux/kthread.h>
 #include <linux/mm.h>
@@ -47,6 +48,8 @@ static bool reclaim_active;
 static atomic_t needs_reclaim = ATOMIC_INIT(0);
 static atomic_t needs_reap = ATOMIC_INIT(0);
 static atomic_t nr_killed = ATOMIC_INIT(0);
+static unsigned long last_reclaim;
+static bool has_reclaimed;
 
 static int victim_cmp(const void *lhs_ptr, const void *rhs_ptr)
 {
@@ -75,7 +78,7 @@ static unsigned long get_total_mm_pages(struct mm_struct *mm)
 	return pages;
 }
 
-static unsigned long find_victims(int *vindex)
+static unsigned long find_victims_min_adj(int *vindex, short min_adj_limit)
 {
 	short i, min_adj = OOM_SCORE_ADJ_MAX, max_adj = 0;
 	unsigned long pages_found = 0;
@@ -96,7 +99,9 @@ static unsigned long find_victims(int *vindex)
 		 */
 		sig = tsk->signal;
 		adj = READ_ONCE(sig->oom_score_adj);
-		if (adj < 0 ||
+		if (adj > OOM_SCORE_ADJ_MAX)
+			adj = OOM_SCORE_ADJ_MAX;
+		if (adj < min_adj_limit ||
 		    sig->flags & (SIGNAL_GROUP_EXIT | SIGNAL_GROUP_COREDUMP) ||
 		    (thread_group_empty(tsk) && tsk->flags & PF_EXITING))
 			continue;
@@ -223,8 +228,13 @@ static void scan_and_kill(void)
 	nr_victims = 0;
 	write_unlock(&mm_free_lock);
 
-	/* Populate the victims array with tasks sorted by adj and then size */
-	pages_found = find_victims(&nr_found);
+	/*
+	 * Tiered victim scan: cached/B-services (>=800) first, fall back to
+	 * services (>=500). Never touches perceptible or foreground tasks.
+	 */
+	pages_found = find_victims_min_adj(&nr_found, 800);
+	if (unlikely(!nr_found))
+		pages_found = find_victims_min_adj(&nr_found, 500);
 	if (unlikely(!nr_found)) {
 		pr_err_ratelimited("No processes available to kill!\n");
 		return;
@@ -342,6 +352,9 @@ static int simple_lmk_reclaim_thread(void *data)
 	while (1) {
 		wait_event_freezable(oom_waitq, atomic_read(&needs_reclaim));
 		scan_and_kill();
+		WRITE_ONCE(last_reclaim, jiffies);
+		smp_wmb();
+		WRITE_ONCE(has_reclaimed, true);
 		atomic_set(&needs_reclaim, 0);
 	}
 
@@ -473,7 +486,9 @@ module_param(slmk_vmpressure, short, 0644);
 static int simple_lmk_vmpressure_cb(struct notifier_block *nb,
 				    unsigned long pressure, void *data)
 {
-	if (pressure >= slmk_vmpressure) {
+	if (pressure >= slmk_vmpressure &&
+	    (!READ_ONCE(has_reclaimed) ||
+	     time_after(jiffies, READ_ONCE(last_reclaim) + msecs_to_jiffies(600)))) {
 		atomic_set(&needs_reclaim, 1);
 		smp_mb__after_atomic();
 		if (waitqueue_active(&oom_waitq))
@@ -496,6 +511,20 @@ static int simple_lmk_init_set(const char *val, const struct kernel_param *kp)
 	unsigned long total_mb = 0;
 
 	if (!atomic_cmpxchg(&init_done, 0, 1)) {
+		total_mb = totalram_pages() >> (20 - PAGE_SHIFT);
+		if (total_mb > 3072) {
+			/* 4GB+ variant */
+			slmk_minfree = 155;
+			slmk_timeout = 145;
+		} else {
+			/* 3GB or lower */
+			slmk_minfree = 256;
+			slmk_timeout = 200;
+		}
+
+		pr_info("Detected %lu megabytes of device RAM, setting minfree to %hu with timeout of %hu\n",
+			total_mb, slmk_minfree, slmk_timeout);
+
 		thread = kthread_run(simple_lmk_reaper_thread, NULL,
 				     "simple_lmkd_reaper");
 		BUG_ON(IS_ERR(thread));
@@ -505,19 +534,6 @@ static int simple_lmk_init_set(const char *val, const struct kernel_param *kp)
 		BUG_ON(vmpressure_notifier_register(&vmpressure_notif));
 	}
 
-	total_mb = totalram_pages() >> (20 - PAGE_SHIFT);
-	if (total_mb > 3072) {
-		// 4GB+ variant
-		slmk_minfree = 155;
-		slmk_timeout = 145;
-	} else {
-		// 3GB or lower
-		slmk_minfree = 256;
-		slmk_timeout = 200;
-	}
-
-	pr_info_once("Detected %lu megabytes of device RAM, setting minfree to %hu with timeout of %hu\n",
-		total_mb, slmk_minfree, slmk_timeout);
 	return 0;
 }
 
@@ -529,3 +545,10 @@ static const struct kernel_param_ops simple_lmk_init_ops = {
 #undef MODULE_PARAM_PREFIX
 #define MODULE_PARAM_PREFIX "lowmemorykiller."
 module_param_cb(minfree, &simple_lmk_init_ops, NULL, 0200);
+
+/* Start at boot so Simple LMK doesn't depend on lmkd writing minfree */
+static int __init simple_lmk_late_init(void)
+{
+	return simple_lmk_init_set(NULL, NULL);
+}
+late_initcall(simple_lmk_late_init);
