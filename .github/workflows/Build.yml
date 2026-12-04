@@ -5,7 +5,7 @@
 #   nadekosu_oc        : NadekoSU + overclock (L cluster 2501MHz)
 #   nadekosu_susfs     : NadekoSU + SUSFS
 #   nadekosu_susfs_oc  : NadekoSU + SUSFS + overclock
-#   toolchain          : crdroid Clang for all variants
+#   compiler           : crdroid (default) / neutron / proton / geopelia / zyc / greenforce, applies to all variants
 
 name: Build Nadeko Kernel
 
@@ -37,6 +37,18 @@ on:
         required: false
         default: false
         type: boolean
+      compiler:
+        description: "Compiler"
+        required: true
+        default: "crdroid"
+        type: choice
+        options:
+          - crdroid
+          - neutron
+          - proton
+          - geopelia
+          - zyc
+          - greenforce
       prebuilts:
         description: "Also upload prebuilt artifacts (kernel, dtb, modules, headers)"
         required: false
@@ -61,6 +73,7 @@ env:
   BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
   GROUP_CHAT_ID: ${{ secrets.TELEGRAM_GROUP_CHAT_ID }}
   THREAD_ID: ${{ inputs.thread_id }}
+  COMPILER: ${{ inputs.compiler }}
 
 jobs:
   setup:
@@ -147,26 +160,115 @@ jobs:
           git config --global http.sslVerify false
           git config --global url."https://".insteadOf git://
 
-      # ---------- toolchain: crdroid Clang + LineageOS GCC ----------
-      - name: Clone crdroid Clang
+      # ---------- toolchain (picked with the 'compiler' input) ----------
+      # every branch sets: CLANG_DIR, TC_CROSS (arm64 prefix), TC_CROSS32 (arm32 prefix)
+      - name: Setup crdroid Clang + LineageOS GCC
+        if: env.COMPILER == 'crdroid'
         run: |
           echo "Cloning crdroid Clang..."
           git clone --depth=1 https://gitlab.com/crdroidandroid/android_prebuilts_clang_host_linux-x86_clang-r428724.git /tmp/clang
 
-      - name: Clone LineageOS GCC toolchains
-        run: |
           echo "Cloning GCC ARM64..."
           GIT_SSL_NO_VERIFY=1 git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9.git /tmp/gcc-aarch64
 
           echo "Cloning GCC ARM32..."
           GIT_SSL_NO_VERIFY=1 git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9.git /tmp/gcc-arm
 
+          {
+            echo "CLANG_DIR=/tmp/clang"
+            echo "TC_CROSS=aarch64-linux-android-"
+            echo "TC_CROSS32=arm-linux-androideabi-"
+          } >> $GITHUB_ENV
+          {
+            echo "/tmp/clang/bin"
+            echo "/tmp/gcc-aarch64/bin"
+            echo "/tmp/gcc-arm/bin"
+          } >> $GITHUB_PATH
+
+      - name: Setup Neutron Clang
+        if: env.COMPILER == 'neutron'
+        run: |
+          sudo apt-get install -y zstd file
+          mkdir -p /tmp/clang && cd /tmp/clang
+          ANTMAN="https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman"
+          bash <(curl -s "$ANTMAN") -S
+          # recent Neutron builds want a newer glibc than the runner has
+          if ! ./bin/clang --version >/dev/null 2>&1; then
+            echo "Host glibc too old for this build, patching toolchain..."
+            bash <(curl -s "$ANTMAN") --patch=glibc
+          fi
+          {
+            echo "CLANG_DIR=/tmp/clang"
+            echo "TC_CROSS=aarch64-linux-gnu-"
+            echo "TC_CROSS32=arm-linux-gnueabi-"
+          } >> $GITHUB_ENV
+          echo "/tmp/clang/bin" >> $GITHUB_PATH
+
+      - name: Setup Proton Clang
+        if: env.COMPILER == 'proton'
+        run: |
+          git clone --depth=1 https://github.com/kdrag0n/proton-clang /tmp/clang
+          {
+            echo "CLANG_DIR=/tmp/clang"
+            echo "TC_CROSS=aarch64-linux-gnu-"
+            echo "TC_CROSS32=arm-linux-gnueabi-"
+          } >> $GITHUB_ENV
+          echo "/tmp/clang/bin" >> $GITHUB_PATH
+
+      - name: Setup Geopelia Clang
+        if: env.COMPILER == 'geopelia'
+        run: |
+          mkdir -p /tmp/clang
+          curl -fsSL "https://github.com/fukiame/tc_builds/releases/download/Geopelia-Clang-24.0.0git/Geopelia-Clang-24.0.0git.tar.gz" | tar -xz -C /tmp/clang
+          {
+            echo "CLANG_DIR=/tmp/clang"
+            echo "TC_CROSS=aarch64-linux-gnu-"
+            echo "TC_CROSS32=arm-linux-gnueabi-"
+          } >> $GITHUB_ENV
+          echo "/tmp/clang/bin" >> $GITHUB_PATH
+
+      - name: Setup ZyC Clang
+        if: env.COMPILER == 'zyc'
+        run: |
+          mkdir -p /tmp/clang
+          URL=$(curl -fsSL https://raw.githubusercontent.com/ZyCromerZ/Clang/main/Clang-main-link.txt)
+          echo "ZyC Clang: $URL"
+          curl -fsSL "$URL" | tar -xz -C /tmp/clang
+          {
+            echo "CLANG_DIR=/tmp/clang"
+            echo "TC_CROSS=aarch64-linux-gnu-"
+            echo "TC_CROSS32=arm-linux-gnueabi-"
+          } >> $GITHUB_ENV
+          echo "/tmp/clang/bin" >> $GITHUB_PATH
+
+      - name: Setup Greenforce Clang
+        if: env.COMPILER == 'greenforce'
+        run: |
+          mkdir -p /tmp/gf && cd /tmp/gf
+          bash <(wget -qO- https://raw.githubusercontent.com/greenforce-project/greenforce_clang/refs/heads/main/get_clang.sh)
+          {
+            echo "CLANG_DIR=/tmp/gf/greenforce-clang"
+            echo "TC_CROSS=aarch64-linux-gnu-"
+            echo "TC_CROSS32=arm-linux-gnueabi-"
+          } >> $GITHUB_ENV
+          echo "/tmp/gf/greenforce-clang/bin" >> $GITHUB_PATH
+
       - name: Verify toolchains
         run: |
-          echo "CLANG_DIR=/tmp/clang" >> $GITHUB_ENV
-          /tmp/clang/bin/clang --version
-          /tmp/gcc-aarch64/bin/aarch64-linux-android-gcc --version
-          /tmp/gcc-arm/bin/arm-linux-androideabi-gcc --version
+          clang --version
+          if [ "$COMPILER" = "crdroid" ]; then
+            aarch64-linux-android-gcc --version
+            arm-linux-androideabi-gcc --version
+          else
+            # the kernel Makefile needs <prefix>elfedit in PATH to locate binutils;
+            # use the ones shipped with the clang, fall back to Ubuntu's if it has none
+            if ! command -v "${TC_CROSS}elfedit" >/dev/null || ! command -v "${TC_CROSS32}elfedit" >/dev/null; then
+              echo "Clang has no bundled binutils, installing from apt..."
+              sudo apt-get install -y binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi
+            fi
+            "${TC_CROSS}ld" --version | head -1
+            "${TC_CROSS32}ld" --version | head -1
+          fi
 
       # ---------- KSU: NadekoSU ----------
       - name: Clean stale KernelSU placeholder
@@ -244,14 +346,22 @@ jobs:
           set -o pipefail
           START_TIME=$(date +%s)
 
-          export PATH="/tmp/clang/bin:/tmp/gcc-aarch64/bin:/tmp/gcc-arm/bin:${PATH}"
+          # newer LLVM-style toolchains: lld + llvm binutils + integrated assembler
+          LLVM_ARGS=""
+          case "$COMPILER" in
+            geopelia|zyc|greenforce)
+              LLVM_ARGS="CROSS_COMPILE_COMPAT=${TC_CROSS32} LD=ld.lld NM=llvm-nm AR=llvm-ar \
+                STRIP=llvm-strip OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump READELF=llvm-readelf \
+                LLVM_IAS=1 HOSTCC=clang HOSTCXX=clang++ HOSTLD=ld.lld HOSTAR=llvm-ar" ;;
+          esac
           MAKE_ARGS="O=out ARCH=${KERNEL_ARCH} CC=clang \
             CLANG_TRIPLE=aarch64-linux-gnu- \
-            CROSS_COMPILE=aarch64-linux-android- \
-            CROSS_COMPILE_ARM32=arm-linux-androideabi-"
+            CROSS_COMPILE=${TC_CROSS} \
+            CROSS_COMPILE_ARM32=${TC_CROSS32} \
+            ${LLVM_ARGS}"
           make ${MAKE_ARGS} ${KERNEL_DEFCONFIG}
 
-          echo "Building kernel (ksu=${KSU} susfs=${SUSFS} oc=${OC})..."
+          echo "Building kernel (compiler=${COMPILER} ksu=${KSU} susfs=${SUSFS} oc=${OC})..."
           make -j$(nproc) ${MAKE_ARGS} 2>&1 | tee build.log
 
           echo "B_TIME=$(($(date +%s) - START_TIME))" >> $GITHUB_ENV
