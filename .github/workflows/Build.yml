@@ -5,7 +5,7 @@
 #   nadekosu_oc        : NadekoSU + overclock (L cluster 2501MHz)
 #   nadekosu_susfs     : NadekoSU + SUSFS
 #   nadekosu_susfs_oc  : NadekoSU + SUSFS + overclock
-#   compiler           : crdroid (default) / neutron / proton / geopelia / zyc / greenforce, applies to all variants
+#   compiler           : geopelia (default) / crdroid / neutron / proton / zyc / greenforce, applies to all variants
 
 name: Build Nadeko Kernel
 
@@ -40,13 +40,13 @@ on:
       compiler:
         description: "Compiler"
         required: true
-        default: "crdroid"
+        default: "geopelia"
         type: choice
         options:
+          - geopelia
           - crdroid
           - neutron
           - proton
-          - geopelia
           - zyc
           - greenforce
       prebuilts:
