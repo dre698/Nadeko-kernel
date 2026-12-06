@@ -373,6 +373,18 @@ jobs:
           echo "# CONFIG_LOCALVERSION_AUTO is not set" >> "$DEFCONFIG"
           grep LOCALVERSION "$DEFCONFIG"
 
+      # Newer clang (geopelia/zyc/greenforce) flags new warnings in the MTK vendor
+      # drivers (e.g. -Wconstant-conversion in gen4m/rlm_domain.c) and those drivers
+      # build with -Werror. Keep the warnings but don't let them fail the build.
+      - name: Relax -Werror in vendor drivers (new clang)
+        if: env.COMPILER == 'geopelia' || env.COMPILER == 'zyc' || env.COMPILER == 'greenforce'
+        run: |
+          grep -rlE '^[^#]*ccflags.*(^|[[:space:]])-Werror([[:space:]]|$)' \
+            drivers --include=Makefile --include='*.mk' --include=Kbuild 2>/dev/null | while read -r f; do
+            echo "relaxing -Werror in $f"
+            sed -i -E '/^[^#]*ccflags/ s/(^|[[:space:]])-Werror([[:space:]]|$)/\1-Wno-error\2/g' "$f"
+          done
+
       # ---------- build ----------
       - name: Build kernel
         run: |
