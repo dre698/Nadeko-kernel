@@ -253,6 +253,22 @@ jobs:
           } >> $GITHUB_ENV
           echo "/tmp/gf/greenforce-clang/bin" >> $GITHUB_PATH
 
+      # Geopelia (and other recent tarballs) are linked against a newer glibc than
+      # ubuntu-22.04 has (2.35), so clang dies with "GLIBC_2.38 not found".
+      # Patch the binaries with antman (same trick as Neutron) only when needed.
+      - name: Patch toolchain glibc (if needed)
+        if: env.COMPILER == 'geopelia' || env.COMPILER == 'zyc' || env.COMPILER == 'greenforce'
+        run: |
+          if "${CLANG_DIR}/bin/clang" --version >/dev/null 2>&1; then
+            echo "Toolchain runs fine on host glibc, no patch needed."
+            exit 0
+          fi
+          echo "Host glibc too old for this toolchain, patching with antman..."
+          sudo apt-get install -y zstd file
+          cd "${CLANG_DIR}"
+          bash <(curl -s "https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman") --patch=glibc
+          "${CLANG_DIR}/bin/clang" --version | head -1
+
       - name: Verify toolchains
         run: |
           clang --version
@@ -269,6 +285,23 @@ jobs:
             "${TC_CROSS}ld" --version | head -1
             "${TC_CROSS32}ld" --version | head -1
           fi
+
+      # drop the "git" suffix from "24.0.0git" in the kernel version string
+      # (Linux version ... (Neutron clang version 24.0.0git, GNU ld ...))
+      - name: Strip "git" from compiler version string
+        run: |
+          python3 - << 'PYEOF'
+          p = "scripts/mkcompile_h"
+          s = open(p).read()
+          old = "sed 's/[[:space:]]*$//;s/ ([^()]*)//g')\n  LD_VERSION="
+          new = "sed 's/[[:space:]]*$//;s/ ([^()]*)//g;s/\\([0-9]\\)git/\\1/g')\n  LD_VERSION="
+          if old in s:
+              open(p, "w").write(s.replace(old, new, 1))
+              print("patched mkcompile_h")
+          else:
+              print("mkcompile_h pattern not found, skipping")
+          PYEOF
+          grep -n "CC_VERSION=" scripts/mkcompile_h
 
       # ---------- KSU: NadekoSU ----------
       - name: Clean stale KernelSU placeholder
@@ -516,7 +549,8 @@ jobs:
         run: |
           esc() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 
-          COMPILER_VER=$(${CLANG_DIR:-/tmp/clang}/bin/clang --version 2>/dev/null | head -1 | sed -E 's/ *\([^)]*\)//g; s/ version / /' | esc || true)
+          # "Neutron clang version 24.0.0git (https://...)" -> "Neutron clang 24.0.0"
+          COMPILER_VER=$(${CLANG_DIR:-/tmp/clang}/bin/clang --version 2>/dev/null | head -1 | sed -E 's/ *\([^)]*\)//g; s/ version / /; s/([0-9])git/\1/g' | esc || true)
           RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
 
           if [ "$KSU" = "nadekosu" ]; then
