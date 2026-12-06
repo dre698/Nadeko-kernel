@@ -1,11 +1,11 @@
 # MTK Kernel Build - unified workflow, tick any variants and they all build in parallel
 #
-#   vanilla            : no KSU (blossom_noksu_defconfig, shattered-Clang-15)
+#   vanilla            : no KSU (blossom_noksu_defconfig)
 #   nadekosu           : NadekoSU
 #   nadekosu_oc        : NadekoSU + overclock (L cluster 2501MHz)
 #   nadekosu_susfs     : NadekoSU + SUSFS
 #   nadekosu_susfs_oc  : NadekoSU + SUSFS + overclock
-#   toolchain          : auto = shattered-Clang-15 for vanilla, crdroid Clang for the rest
+#   compiler           : geopelia (default) / crdroid / neutron / proton / zyc / greenforce, applies to all variants
 
 name: Build Nadeko Kernel
 
@@ -37,15 +37,18 @@ on:
         required: false
         default: false
         type: boolean
-      toolchain:
-        description: "Toolchain (auto = shattered for vanilla, crdroid for the rest)"
-        required: false
-        default: "auto"
+      compiler:
+        description: "Compiler"
+        required: true
+        default: "geopelia"
         type: choice
         options:
-          - auto
-          - crdroid-clang
-          - shattered-clang-15
+          - geopelia
+          - crdroid
+          - neutron
+          - proton
+          - zyc
+          - greenforce
       prebuilts:
         description: "Also upload prebuilt artifacts (kernel, dtb, modules, headers)"
         required: false
@@ -70,6 +73,7 @@ env:
   BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
   GROUP_CHAT_ID: ${{ secrets.TELEGRAM_GROUP_CHAT_ID }}
   THREAD_ID: ${{ inputs.thread_id }}
+  COMPILER: ${{ inputs.compiler }}
 
 jobs:
   setup:
@@ -112,16 +116,11 @@ jobs:
           KSU="${{ matrix.ksu }}"
           SUSFS="${{ matrix.susfs }}"
           OC="${{ matrix.oc }}"
-          TOOLCHAIN="${{ inputs.toolchain }}"
 
           if [ "$KSU" = "none" ]; then
             DEFCONFIG="blossom_noksu_defconfig"
           else
             DEFCONFIG="blossom_defconfig"
-          fi
-
-          if [ "$TOOLCHAIN" = "auto" ]; then
-            if [ "$KSU" = "none" ]; then TOOLCHAIN="shattered-clang-15"; else TOOLCHAIN="crdroid-clang"; fi
           fi
 
           # fail early on combinations that can't build, instead of after 20 minutes
@@ -143,12 +142,11 @@ jobs:
             echo "SUSFS=$SUSFS"
             echo "OC=$OC"
             echo "KERNEL_DEFCONFIG=$DEFCONFIG"
-            echo "TOOLCHAIN=$TOOLCHAIN"
             echo "VARIANT_TAGS=$TAGS"
             echo "KERNEL_STRING=$KSTRING"
           } >> $GITHUB_ENV
 
-          echo "ksu=$KSU susfs=$SUSFS oc=$OC defconfig=$DEFCONFIG toolchain=$TOOLCHAIN"
+          echo "ksu=$KSU susfs=$SUSFS oc=$OC defconfig=$DEFCONFIG"
 
       - name: Install dependencies
         run: |
@@ -162,56 +160,148 @@ jobs:
           git config --global http.sslVerify false
           git config --global url."https://".insteadOf git://
 
-      # ---------- toolchain: crdroid Clang + LineageOS GCC ----------
-      - name: Clone crdroid Clang
-        if: env.TOOLCHAIN == 'crdroid-clang'
+      # ---------- toolchain (picked with the 'compiler' input) ----------
+      # every branch sets: CLANG_DIR, TC_CROSS (arm64 prefix), TC_CROSS32 (arm32 prefix)
+      - name: Setup crdroid Clang + LineageOS GCC
+        if: env.COMPILER == 'crdroid'
         run: |
           echo "Cloning crdroid Clang..."
           git clone --depth=1 https://gitlab.com/crdroidandroid/android_prebuilts_clang_host_linux-x86_clang-r428724.git /tmp/clang
 
-      - name: Clone LineageOS GCC toolchains
-        if: env.TOOLCHAIN == 'crdroid-clang'
-        run: |
           echo "Cloning GCC ARM64..."
           GIT_SSL_NO_VERIFY=1 git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9.git /tmp/gcc-aarch64
 
           echo "Cloning GCC ARM32..."
           GIT_SSL_NO_VERIFY=1 git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9.git /tmp/gcc-arm
 
-      - name: Verify crdroid toolchains
-        if: env.TOOLCHAIN == 'crdroid-clang'
-        run: |
-          echo "CLANG_DIR=/tmp/clang" >> $GITHUB_ENV
-          /tmp/clang/bin/clang --version
-          /tmp/gcc-aarch64/bin/aarch64-linux-android-gcc --version
-          /tmp/gcc-arm/bin/arm-linux-androideabi-gcc --version
+          {
+            echo "CLANG_DIR=/tmp/clang"
+            echo "TC_CROSS=aarch64-linux-android-"
+            echo "TC_CROSS32=arm-linux-androideabi-"
+          } >> $GITHUB_ENV
+          {
+            echo "/tmp/clang/bin"
+            echo "/tmp/gcc-aarch64/bin"
+            echo "/tmp/gcc-arm/bin"
+          } >> $GITHUB_PATH
 
-      # ---------- toolchain: shattered-Clang-15 + LLD ----------
-      - name: Download shattered-Clang-15
-        if: env.TOOLCHAIN == 'shattered-clang-15'
+      - name: Setup Neutron Clang
+        if: env.COMPILER == 'neutron'
         run: |
-          sudo apt-get install -y gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
-          mkdir -p /tmp/shattered
-          curl -Lo /tmp/shattered.tar.gz \
-            "https://github.com/erabye/shattered-clang/releases/download/shattered-Clang-15.0.7/shattered-Clang-15.0.7.tar.gz"
-          tar -zxf /tmp/shattered.tar.gz -C /tmp/shattered
+          sudo apt-get install -y zstd file
+          mkdir -p /tmp/clang && cd /tmp/clang
+          ANTMAN="https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman"
+          bash <(curl -s "$ANTMAN") -S
+          # recent Neutron builds want a newer glibc than the runner has
+          if ! ./bin/clang --version >/dev/null 2>&1; then
+            echo "Host glibc too old for this build, patching toolchain..."
+            bash <(curl -s "$ANTMAN") --patch=glibc
+          fi
+          {
+            echo "CLANG_DIR=/tmp/clang"
+            echo "TC_CROSS=aarch64-linux-gnu-"
+            echo "TC_CROSS32=arm-linux-gnueabi-"
+          } >> $GITHUB_ENV
+          echo "/tmp/clang/bin" >> $GITHUB_PATH
 
-      - name: Verify shattered toolchain
-        if: env.TOOLCHAIN == 'shattered-clang-15'
+      - name: Setup Proton Clang
+        if: env.COMPILER == 'proton'
         run: |
-          echo "CLANG_DIR=/tmp/shattered" >> $GITHUB_ENV
-          export PATH="/tmp/shattered/bin:/usr/bin:${PATH}"
-          for tool in clang ld.lld llvm-nm llvm-ar llvm-objcopy llvm-objdump llvm-readelf llvm-strip; do
-            if ! command -v "$tool" >/dev/null; then
-              echo "✗ $tool not found in /tmp/shattered/bin"
-              ls -lah /tmp/shattered/bin
-              exit 1
-            fi
-          done
+          git clone --depth=1 https://github.com/kdrag0n/proton-clang /tmp/clang
+          {
+            echo "CLANG_DIR=/tmp/clang"
+            echo "TC_CROSS=aarch64-linux-gnu-"
+            echo "TC_CROSS32=arm-linux-gnueabi-"
+          } >> $GITHUB_ENV
+          echo "/tmp/clang/bin" >> $GITHUB_PATH
+
+      - name: Setup Geopelia Clang
+        if: env.COMPILER == 'geopelia'
+        run: |
+          mkdir -p /tmp/clang
+          curl -fsSL "https://github.com/fukiame/tc_builds/releases/download/Geopelia-Clang-24.0.0git/Geopelia-Clang-24.0.0git.tar.gz" | tar -xz -C /tmp/clang
+          {
+            echo "CLANG_DIR=/tmp/clang"
+            echo "TC_CROSS=aarch64-linux-gnu-"
+            echo "TC_CROSS32=arm-linux-gnueabi-"
+          } >> $GITHUB_ENV
+          echo "/tmp/clang/bin" >> $GITHUB_PATH
+
+      - name: Setup ZyC Clang
+        if: env.COMPILER == 'zyc'
+        run: |
+          mkdir -p /tmp/clang
+          URL=$(curl -fsSL https://raw.githubusercontent.com/ZyCromerZ/Clang/main/Clang-main-link.txt)
+          echo "ZyC Clang: $URL"
+          curl -fsSL "$URL" | tar -xz -C /tmp/clang
+          {
+            echo "CLANG_DIR=/tmp/clang"
+            echo "TC_CROSS=aarch64-linux-gnu-"
+            echo "TC_CROSS32=arm-linux-gnueabi-"
+          } >> $GITHUB_ENV
+          echo "/tmp/clang/bin" >> $GITHUB_PATH
+
+      - name: Setup Greenforce Clang
+        if: env.COMPILER == 'greenforce'
+        run: |
+          mkdir -p /tmp/gf && cd /tmp/gf
+          bash <(wget -qO- https://raw.githubusercontent.com/greenforce-project/greenforce_clang/refs/heads/main/get_clang.sh)
+          {
+            echo "CLANG_DIR=/tmp/gf/greenforce-clang"
+            echo "TC_CROSS=aarch64-linux-gnu-"
+            echo "TC_CROSS32=arm-linux-gnueabi-"
+          } >> $GITHUB_ENV
+          echo "/tmp/gf/greenforce-clang/bin" >> $GITHUB_PATH
+
+      # Geopelia (and other recent tarballs) are linked against a newer glibc than
+      # ubuntu-22.04 has (2.35), so clang dies with "GLIBC_2.38 not found".
+      # Patch the binaries with antman (same trick as Neutron) only when needed.
+      - name: Patch toolchain glibc (if needed)
+        if: env.COMPILER == 'geopelia' || env.COMPILER == 'zyc' || env.COMPILER == 'greenforce'
+        run: |
+          if "${CLANG_DIR}/bin/clang" --version >/dev/null 2>&1; then
+            echo "Toolchain runs fine on host glibc, no patch needed."
+            exit 0
+          fi
+          echo "Host glibc too old for this toolchain, patching with antman..."
+          sudo apt-get install -y zstd file
+          cd "${CLANG_DIR}"
+          bash <(curl -s "https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman") --patch=glibc
+          "${CLANG_DIR}/bin/clang" --version | head -1
+
+      - name: Verify toolchains
+        run: |
           clang --version
-          ld.lld --version
-          aarch64-linux-gnu-gcc --version
-          arm-linux-gnueabi-gcc --version
+          if [ "$COMPILER" = "crdroid" ]; then
+            aarch64-linux-android-gcc --version
+            arm-linux-androideabi-gcc --version
+          else
+            # the kernel Makefile needs <prefix>elfedit in PATH to locate binutils;
+            # use the ones shipped with the clang, fall back to Ubuntu's if it has none
+            if ! command -v "${TC_CROSS}elfedit" >/dev/null || ! command -v "${TC_CROSS32}elfedit" >/dev/null; then
+              echo "Clang has no bundled binutils, installing from apt..."
+              sudo apt-get install -y binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi
+            fi
+            "${TC_CROSS}ld" --version | head -1
+            "${TC_CROSS32}ld" --version | head -1
+          fi
+
+      # drop the "git" suffix from "24.0.0git" in the kernel version string
+      # (Linux version ... (Neutron clang version 24.0.0git, GNU ld ...))
+      - name: Strip "git" from compiler version string
+        run: |
+          python3 - << 'PYEOF'
+          p = "scripts/mkcompile_h"
+          s = open(p).read()
+          old = "sed 's/[[:space:]]*$//;s/ ([^()]*)//g')\n  LD_VERSION="
+          new = "sed 's/[[:space:]]*$//;s/ ([^()]*)//g;s/\\([0-9]\\)git/\\1/g')\n  LD_VERSION="
+          if old in s:
+              open(p, "w").write(s.replace(old, new, 1))
+              print("patched mkcompile_h")
+          else:
+              print("mkcompile_h pattern not found, skipping")
+          PYEOF
+          grep -n "CC_VERSION=" scripts/mkcompile_h
 
       # ---------- KSU: NadekoSU ----------
       - name: Clean stale KernelSU placeholder
@@ -283,33 +373,40 @@ jobs:
           echo "# CONFIG_LOCALVERSION_AUTO is not set" >> "$DEFCONFIG"
           grep LOCALVERSION "$DEFCONFIG"
 
+      # Newer clang (geopelia/zyc/greenforce) flags new warnings in the MTK vendor
+      # drivers (e.g. -Wconstant-conversion in gen4m/rlm_domain.c) and those drivers
+      # build with -Werror. Keep the warnings but don't let them fail the build.
+      - name: Relax -Werror in vendor drivers (new clang)
+        if: env.COMPILER == 'geopelia' || env.COMPILER == 'zyc' || env.COMPILER == 'greenforce'
+        run: |
+          grep -rlE '^[^#]*ccflags.*(^|[[:space:]])-Werror([[:space:]]|$)' \
+            drivers --include=Makefile --include='*.mk' --include=Kbuild 2>/dev/null | while read -r f; do
+            echo "relaxing -Werror in $f"
+            sed -i -E '/^[^#]*ccflags/ s/(^|[[:space:]])-Werror([[:space:]]|$)/\1-Wno-error\2/g' "$f"
+          done
+
       # ---------- build ----------
       - name: Build kernel
         run: |
           set -o pipefail
           START_TIME=$(date +%s)
 
-          if [ "$TOOLCHAIN" = "shattered-clang-15" ]; then
-            export PATH="/tmp/shattered/bin:/usr/bin:${PATH}"
-            MAKE_ARGS="O=out ARCH=${KERNEL_ARCH} SUBARCH=${KERNEL_ARCH} \
-              CC=clang LD=ld.lld NM=llvm-nm AR=llvm-ar STRIP=llvm-strip \
-              OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump READELF=llvm-readelf \
-              LLVM_IAS=1 HOSTCC=clang HOSTCXX=clang++ HOSTLD=ld.lld HOSTAR=llvm-ar \
-              CROSS_COMPILE=aarch64-linux-gnu- \
-              CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-              CROSS_COMPILE_COMPAT=arm-linux-gnueabi-"
-            make ${MAKE_ARGS} ${KERNEL_DEFCONFIG}
-            make ${MAKE_ARGS} olddefconfig
-          else
-            export PATH="/tmp/clang/bin:/tmp/gcc-aarch64/bin:/tmp/gcc-arm/bin:${PATH}"
-            MAKE_ARGS="O=out ARCH=${KERNEL_ARCH} CC=clang \
-              CLANG_TRIPLE=aarch64-linux-gnu- \
-              CROSS_COMPILE=aarch64-linux-android- \
-              CROSS_COMPILE_ARM32=arm-linux-androideabi-"
-            make ${MAKE_ARGS} ${KERNEL_DEFCONFIG}
-          fi
+          # newer LLVM-style toolchains: lld + llvm binutils + integrated assembler
+          LLVM_ARGS=""
+          case "$COMPILER" in
+            geopelia|zyc|greenforce)
+              LLVM_ARGS="CROSS_COMPILE_COMPAT=${TC_CROSS32} LD=ld.lld NM=llvm-nm AR=llvm-ar \
+                STRIP=llvm-strip OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump READELF=llvm-readelf \
+                LLVM_IAS=1 HOSTCC=clang HOSTCXX=clang++ HOSTLD=ld.lld HOSTAR=llvm-ar" ;;
+          esac
+          MAKE_ARGS="O=out ARCH=${KERNEL_ARCH} CC=clang \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=${TC_CROSS} \
+            CROSS_COMPILE_ARM32=${TC_CROSS32} \
+            ${LLVM_ARGS}"
+          make ${MAKE_ARGS} ${KERNEL_DEFCONFIG}
 
-          echo "Building kernel (ksu=${KSU} susfs=${SUSFS} oc=${OC})..."
+          echo "Building kernel (compiler=${COMPILER} ksu=${KSU} susfs=${SUSFS} oc=${OC})..."
           make -j$(nproc) ${MAKE_ARGS} 2>&1 | tee build.log
 
           echo "B_TIME=$(($(date +%s) - START_TIME))" >> $GITHUB_ENV
@@ -464,7 +561,8 @@ jobs:
         run: |
           esc() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 
-          COMPILER_VER=$(${CLANG_DIR:-/tmp/clang}/bin/clang --version 2>/dev/null | head -1 | sed -E 's/ *\([^)]*\)//g; s/ version / /' | esc || true)
+          # "Neutron clang version 24.0.0git (https://...)" -> "Neutron clang 24.0.0"
+          COMPILER_VER=$(${CLANG_DIR:-/tmp/clang}/bin/clang --version 2>/dev/null | head -1 | sed -E 's/ *\([^)]*\)//g; s/ version / /; s/([0-9])git/\1/g' | esc || true)
           RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
 
           if [ "$KSU" = "nadekosu" ]; then
