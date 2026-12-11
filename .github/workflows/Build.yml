@@ -562,8 +562,14 @@ jobs:
         run: |
           esc() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 
-          # "Neutron clang version 24.0.0git (https://...)" -> "Neutron clang 24.0.0"
-          COMPILER_VER=$(${CLANG_DIR:-/tmp/clang}/bin/clang --version 2>/dev/null | head -1 | sed -E 's/ *\([^)]*\)//g; s/ version / /; s/([0-9])git/\1/g' | esc || true)
+          # full compiler name, e.g. "Geopelia clang version 24.0.0git, Gino LLD 24.0.0"
+          # (only the "(https://...)" part is dropped; nothing else is shortened)
+          CLANG_BIN="${CLANG_DIR:-/tmp/clang}/bin"
+          CLANG_LINE=$("${CLANG_BIN}/clang" --version 2>/dev/null | head -1 | sed -E 's/ *\([^)]*\)//g' || true)
+          LLD_LINE=$("${CLANG_BIN}/ld.lld" --version 2>/dev/null | head -1 | sed -E 's/ *\([^)]*\)//g' || true)
+          COMPILER_VER="$CLANG_LINE"
+          [ -n "$LLD_LINE" ] && COMPILER_VER="${COMPILER_VER}, ${LLD_LINE}"
+          COMPILER_VER=$(printf '%s' "$COMPILER_VER" | esc)
           RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
 
           if [ "$KSU" = "nadekosu" ]; then
