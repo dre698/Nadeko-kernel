@@ -47,49 +47,29 @@ diff --git a/block/ioprio.c b/block/ioprio.c
 diff --git a/drivers/input/input.c b/drivers/input/input.c
 --- a/drivers/input/input.c
 +++ b/drivers/input/input.c
-@@ -378,10 +378,20 @@
+@@ -378,11 +378,22 @@
  	return disposition;
  }
  
-+#ifdef CONFIG_KSU
++#ifdef CONFIG_KSU_SUSFS
 +extern struct static_key_true ksu_is_input_hook_enabled;
-+extern int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value);
++extern __attribute__((cold)) int ksu_handle_input_handle_event(
++			unsigned int *type, unsigned int *code, int *value);
 +#endif
 +
  static void input_handle_event(struct input_dev *dev,
  			       unsigned int type, unsigned int code, int value)
  {
  	int disposition = input_get_disposition(dev, type, code, &value);
+ 
 +#ifdef CONFIG_KSU_SUSFS
 +	if (static_branch_unlikely(&ksu_is_input_hook_enabled))
 +		ksu_handle_input_handle_event(&type, &code, &value);
 +#endif
 +
- 
  	if (disposition != INPUT_IGNORE_EVENT && type != EV_SYN)
  		add_input_randomness(type, code, value);
-@@ -444,11 +454,21 @@
-  * to 'seed' initial state of a switch or initial position of absolute
-  * axis, etc.
-  */
-+#ifdef CONFIG_KSU_MANUAL_HOOK
-+extern bool ksu_input_hook __read_mostly;
-+extern __attribute__((cold)) int ksu_handle_input_handle_event(
-+			unsigned int *type, unsigned int *code, int *value);
-+#endif
- void input_event(struct input_dev *dev,
- 		 unsigned int type, unsigned int code, int value)
- {
- 	unsigned long flags;
  
-+#ifdef CONFIG_KSU_MANUAL_HOOK
-+	if (unlikely(ksu_input_hook))
-+		ksu_handle_input_handle_event(&type, &code, &value);
-+#endif
-+
- 	if (is_event_supported(type, dev->evbit, EV_MAX)) {
- 
- 		spin_lock_irqsave(&dev->event_lock, flags);
 diff --git a/fs/Makefile b/fs/Makefile
 --- a/fs/Makefile
 +++ b/fs/Makefile
@@ -105,92 +85,6 @@ diff --git a/fs/Makefile b/fs/Makefile
  ifeq ($(CONFIG_BLOCK),y)
  obj-y +=	buffer.o block_dev.o direct-io.o mpage.o
  else
-diff --git a/fs/exec.c b/fs/exec.c
---- a/fs/exec.c
-+++ b/fs/exec.c
-@@ -62,6 +62,9 @@
- #include <linux/oom.h>
- #include <linux/compat.h>
- #include <linux/vmalloc.h>
-+#ifdef CONFIG_KSU_SUSFS
-+#include <linux/susfs_def.h>
-+#endif
- 
- #include <linux/uaccess.h>
- #include <asm/mmu_context.h>
-@@ -1763,6 +1766,15 @@
- /*
-  * sys_execve() executes a new program.
-  */
-+#ifdef CONFIG_KSU_SUSFS
-+extern struct static_key_true ksu_su_compat_enabled;
-+extern struct static_key_true susfs_is_sdcard_android_data_not_decrypted;
-+extern bool __ksu_is_allow_uid_for_current(uid_t uid);
-+extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv,
-+			void *envp, int *flags);
-+extern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr, void *argv,
-+				void *envp, int *flags);
-+#endif
- static int __do_execve_file(int fd, struct filename *filename,
- 			    struct user_arg_ptr argv,
- 			    struct user_arg_ptr envp,
-@@ -1773,8 +1785,24 @@
- 	struct files_struct *displaced;
- 	int retval;
- 
-+#if defined(CONFIG_KSU) && !defined(CONFIG_KSU_SUSFS)
-+	extern int ksu_handle_execveat(int *, struct filename **, void *, void *, int *);
-+	ksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);
-+#endif
-+
- 	if (IS_ERR(filename))
- 		return PTR_ERR(filename);
-+#ifdef CONFIG_KSU_SUSFS
-+	if (likely(susfs_is_current_proc_no_su()))
-+		goto orig_flow;
-+	if (static_branch_likely(&ksu_su_compat_enabled)) {
-+		if (static_branch_unlikely(&susfs_is_sdcard_android_data_not_decrypted))
-+			ksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);
-+		else
-+			ksu_handle_execveat_sucompat(&fd, &filename, &argv, &envp, &flags);
-+	}
-+orig_flow:
-+#endif
- 
- 	/*
- 	 * We move the actual failure in case of RLIMIT_NPROC excess from
-@@ -1962,21 +1990,12 @@
- 	return __do_execve_file(AT_FDCWD, NULL, argv, envp, 0, file);
- }
- 
--#ifdef CONFIG_KSU
--__attribute__((hot))
--extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr,
--			void *argv, void *envp, int *flags);
--#endif
--
- int do_execve(struct filename *filename,
- 	const char __user *const __user *__argv,
- 	const char __user *const __user *__envp)
- {
- 	struct user_arg_ptr argv = { .ptr.native = __argv };
- 	struct user_arg_ptr envp = { .ptr.native = __envp };
--#ifdef CONFIG_KSU
--	ksu_handle_execveat((int *)AT_FDCWD, &filename, &argv, &envp, 0);
--#endif
- 	return do_execveat_common(AT_FDCWD, filename, argv, envp, 0);
- }
- 
-@@ -2004,9 +2023,6 @@
- 		.is_compat = true,
- 		.ptr.compat = __envp,
- 	};
--#ifdef CONFIG_KSU
--	ksu_handle_execveat((int *)AT_FDCWD, &filename, &argv, &envp, 0);
--#endif
- 	return do_execveat_common(AT_FDCWD, filename, argv, envp, 0);
- }
- 
 diff --git a/fs/namei.c b/fs/namei.c
 --- a/fs/namei.c
 +++ b/fs/namei.c
@@ -1699,24 +1593,22 @@ diff --git a/fs/proc_namespace.c b/fs/proc_namespace.c
 diff --git a/fs/read_write.c b/fs/read_write.c
 --- a/fs/read_write.c
 +++ b/fs/read_write.c
-@@ -25,6 +25,10 @@
- #include <linux/uaccess.h>
- #include <asm/unistd.h>
+@@ -588,8 +588,18 @@
+ 	return ret;
+ }
  
 +#ifdef CONFIG_KSU_SUSFS
-+extern void ksu_handle_sys_read(unsigned int fd);
++extern struct static_key_true ksu_is_init_rc_hook_enabled;
++extern __attribute__((cold)) void ksu_handle_sys_read(unsigned int fd);
 +#endif
 +
- const struct file_operations generic_ro_fops = {
- 	.llseek		= generic_file_llseek,
- 	.read_iter	= generic_file_read_iter,
-@@ -590,6 +594,9 @@
- 
  SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)
  {
 +#ifdef CONFIG_KSU_SUSFS
-+	ksu_handle_sys_read(fd);
++	if (static_branch_unlikely(&ksu_is_init_rc_hook_enabled))
++		ksu_handle_sys_read(fd);
 +#endif
++
  	return ksys_read(fd, buf, count);
  }
  
@@ -1996,11 +1888,12 @@ diff --git a/fs/readdir.c b/fs/readdir.c
 diff --git a/fs/stat.c b/fs/stat.c
 --- a/fs/stat.c
 +++ b/fs/stat.c
-@@ -18,20 +18,22 @@
+@@ -18,20 +18,29 @@
  #include <linux/pagemap.h>
  #include <linux/compat.h>
  
-+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
++#ifdef CONFIG_KSU_SUSFS
++#include <linux/jump_label.h>
 +#include <linux/susfs_def.h>
 +#endif
 +
@@ -2011,12 +1904,17 @@ diff --git a/fs/stat.c b/fs/stat.c
 -__attribute__((hot))
 -extern int ksu_handle_stat(int *dfd, const char __user **filename_user,
 -				int *flags);
--
++#include "internal.h"
+ 
 -extern void ksu_handle_newfstat_ret(unsigned int *fd, struct stat __user **statbuf_ptr);
 -#if defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_COMPAT_STAT64)
 -extern void ksu_handle_fstat64_ret(unsigned long *fd, struct stat64 __user **statbuf_ptr);
 -#endif
 +#ifdef CONFIG_KSU_SUSFS
++extern struct static_key_true ksu_su_compat_enabled;
++extern struct static_key_true ksu_is_init_rc_hook_enabled;
++extern bool __ksu_is_allow_uid_for_current(uid_t uid);
++extern int ksu_handle_stat(int *dfd, struct filename **filename, int *flags);
 +extern void ksu_handle_vfs_fstat(int fd, loff_t *kstat_size_ptr);
  #endif
  
@@ -2028,7 +1926,7 @@ diff --git a/fs/stat.c b/fs/stat.c
  /**
   * generic_fillattr - Fill in the basic attributes from the inode struct
   * @inode: Inode to use as the source
-@@ -86,9 +88,54 @@
+@@ -86,9 +95,54 @@
  	stat->result_mask |= STATX_BASIC_STATS;
  	request_mask &= STATX_ALL;
  	query_flags &= KSTAT_QUERY_FLAGS;
@@ -2083,18 +1981,46 @@ diff --git a/fs/stat.c b/fs/stat.c
  
  	generic_fillattr(inode, stat);
  	return 0;
-@@ -153,6 +200,10 @@
+@@ -153,6 +207,10 @@
  	if (f.file) {
  		error = vfs_getattr(&f.file->f_path, stat,
  				    request_mask, query_flags);
 +#ifdef CONFIG_KSU_SUSFS
-+		if (!error)
++		if (!error && static_branch_unlikely(&ksu_is_init_rc_hook_enabled))
 +			ksu_handle_vfs_fstat(fd, &stat->size);
 +#endif
  		fdput(f);
  	}
  	return error;
-@@ -371,10 +422,6 @@
+@@ -180,6 +238,9 @@
+ 	struct path path;
+ 	int error = -EINVAL;
+ 	unsigned int lookup_flags = LOOKUP_FOLLOW | LOOKUP_AUTOMOUNT;
++#ifdef CONFIG_KSU_SUSFS
++	struct filename *ksu_name;
++#endif
+ 
+ 	if ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT |
+ 		       AT_EMPTY_PATH | KSTAT_QUERY_FLAGS)) != 0)
+@@ -193,7 +254,17 @@
+ 		lookup_flags |= LOOKUP_EMPTY;
+ 
+ retry:
++#ifdef CONFIG_KSU_SUSFS
++	ksu_name = getname_flags(filename, lookup_flags, NULL);
++	if (!IS_ERR(ksu_name) && !susfs_is_current_proc_no_su() &&
++	    static_branch_likely(&ksu_su_compat_enabled) &&
++	    __ksu_is_allow_uid_for_current(current_uid().val))
++		(void)ksu_handle_stat(&dfd, &ksu_name, &flags);
++	/* filename_lookup owns and releases ksu_name. */
++	error = filename_lookup(dfd, ksu_name, lookup_flags, &path, NULL);
++#else
+ 	error = user_path_at(dfd, filename, lookup_flags, &path);
++#endif
+ 	if (error)
+ 		goto out;
+ 
+@@ -371,10 +442,6 @@
  	struct kstat stat;
  	int error;
  
@@ -2105,7 +2031,7 @@ diff --git a/fs/stat.c b/fs/stat.c
  	error = vfs_fstatat(dfd, filename, &stat, flag);
  	if (error)
  		return error;
-@@ -390,9 +437,6 @@
+@@ -390,9 +457,6 @@
  	if (!error)
  		error = cp_new_stat(&stat, statbuf);
  
@@ -2115,7 +2041,7 @@ diff --git a/fs/stat.c b/fs/stat.c
  	return error;
  }
  
-@@ -519,9 +563,6 @@
+@@ -519,9 +583,6 @@
  	if (!error)
  		error = cp_new_stat64(&stat, statbuf);
  
@@ -2125,7 +2051,7 @@ diff --git a/fs/stat.c b/fs/stat.c
  	return error;
  }
  
-@@ -531,10 +572,6 @@
+@@ -531,10 +592,6 @@
  	struct kstat stat;
  	int error;
  
@@ -5489,7 +5415,7 @@ diff --git a/kernel/reboot.c b/kernel/reboot.c
  extern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);
  #endif
  
-@@ -315,11 +315,13 @@
+@@ -315,9 +315,10 @@
  	struct pid_namespace *pid_ns = task_active_pid_ns(current);
  	char buffer[256];
  	int ret = 0;
@@ -5497,15 +5423,12 @@ diff --git a/kernel/reboot.c b/kernel/reboot.c
 -#ifdef CONFIG_KSU
 -	ksu_handle_sys_reboot(magic1, magic2, cmd, &arg);
 +#ifdef CONFIG_KSU_SUSFS
-+    if (system_state == SYSTEM_RUNNING) {
-+        ksu_handle_sys_reboot(magic1, magic2, cmd, &arg);
-+    }
++	ret = ksu_handle_sys_reboot(magic1, magic2, cmd, &arg);
++	if (!ret)
++		return ret;
  #endif
  
-+
  	/* We only trust the superuser with rebooting the system. */
- 	if (!ns_capable(pid_ns->user_ns, CAP_SYS_BOOT))
- 		return -EPERM;
 diff --git a/kernel/sys.c b/kernel/sys.c
 --- a/kernel/sys.c
 +++ b/kernel/sys.c
@@ -5561,17 +5484,17 @@ diff --git a/kernel/sys.c b/kernel/sys.c
  long __sys_setresuid(uid_t ruid, uid_t euid, uid_t suid)
  {
  	struct user_namespace *ns = current_user_ns();
-@@ -681,6 +698,10 @@
- 	if (retval < 0)
- 		goto error;
+@@ -631,6 +648,10 @@
+ 	int retval;
+ 	kuid_t kruid, keuid, ksuid;
  
 +#ifdef CONFIG_KSU_SUSFS
 +	(void)ksu_handle_setresuid(ruid, euid, suid);
 +#endif
 +
- 	return commit_creds(new);
- 
- error:
+ 	kruid = make_kuid(ns, ruid);
+ 	keuid = make_kuid(ns, euid);
+ 	ksuid = make_kuid(ns, suid);
 @@ -1262,6 +1283,10 @@
  #endif
  }
