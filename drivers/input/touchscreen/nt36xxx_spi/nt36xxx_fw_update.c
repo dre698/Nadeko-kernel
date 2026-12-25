@@ -1,3 +1,4 @@
+#include <linux/moduleparam.h>
 /*
  * Copyright (C) 2010 - 2018 Novatek, Inc.
  * Copyright (C) 2021 XiaoMi, Inc.
@@ -312,6 +313,9 @@ static int32_t update_firmware_request(char *filename)
 	if (NULL == filename) {
 		return -ENOENT;
 	}
+
+	if (fw_entry && !IS_ERR_OR_NULL(bin_map))
+		return 0;
 
 	while (1) {
 		NVT_LOG("filename is %s\n", filename);
@@ -736,19 +740,74 @@ function. It's complete download firmware flow.
 return:
 	Executive outcomes. 0---succeed. else---fail.
 *******************************************************/
+unsigned int spi_flash_speed_x10 = 500;
+static unsigned int fw_crc_fail_streak;
+
 static int32_t nvt_download_firmware_hw_crc(void)
 {
 	uint8_t retry = 0;
 	int32_t ret = 0;
+	u32 orig_speed_hz = ts->client->max_speed_hz;
+	u32 target_x10 = READ_ONCE(spi_flash_speed_x10);
+	u32 target_hz = target_x10 ? clamp_t(u32, target_x10, 10U, 500U) * 100000U : 0;
+
+	if (target_hz > 0 && target_hz != orig_speed_hz) {
+		ts->client->max_speed_hz = target_hz;
+		if (spi_setup(ts->client) == 0) {
+			NVT_LOG("SPI speed changed for fw download: %u.%u MHz -> %u.%u MHz (%u Hz)\n",
+				orig_speed_hz / 1000000U, (orig_speed_hz % 1000000U) / 100000U,
+				ts->client->max_speed_hz / 1000000U, (ts->client->max_speed_hz % 1000000U) / 100000U,
+				ts->client->max_speed_hz);
+		} else {
+			NVT_ERR("SPI setup failed for %u Hz, keeping %u Hz\n",
+				target_hz, orig_speed_hz);
+			ts->client->max_speed_hz = orig_speed_hz;
+		}
+	}
 
 	do_gettimeofday(&start);
 
 	while (1) {
+		if (retry > 0) {
+			u32 fallback_hz = orig_speed_hz;
+			if (retry == 1 && target_hz > 20000000U)
+				fallback_hz = 20000000U;
+			else if (retry <= 2 && target_hz > 10000000U)
+				fallback_hz = 10000000U;
+
+			if (ts->client->max_speed_hz != fallback_hz) {
+				NVT_ERR("Retry %u: falling back SPI speed to %u Hz\n",
+					retry, fallback_hz);
+				ts->client->max_speed_hz = fallback_hz;
+				spi_setup(ts->client);
+			}
+			/* Persist fallback to 20.0 MHz (200) after 2 consecutive CRC failures */
+			if (++fw_crc_fail_streak >= 2U) {
+				if (READ_ONCE(spi_flash_speed_x10) > 200U) {
+					WRITE_ONCE(spi_flash_speed_x10, 200U);
+					NVT_ERR("fw download CRC failed 2 times in a row, persisting fallback to 20.0 MHz\n");
+				}
+				fw_crc_fail_streak = 0;
+			}
+		}
+
 		/* bootloader reset to reset MCU */
 		nvt_bootloader_reset();
 
-		/* Start to write firmware process */
+		/* Start to write firmware process at boosted SPI clock */
 		ret = nvt_write_firmware(fw_entry->data, fw_entry->size);
+
+		/* Restore normal 10MHz SPI speed before CRC & boot handshake commands */
+		if (ts->client->max_speed_hz != orig_speed_hz) {
+			u32 prev_hz = ts->client->max_speed_hz;
+			ts->client->max_speed_hz = orig_speed_hz;
+			spi_setup(ts->client);
+			NVT_LOG("SPI speed restored after fw write: %u.%u MHz -> %u.%u MHz (%u Hz)\n",
+				prev_hz / 1000000U, (prev_hz % 1000000U) / 100000U,
+				ts->client->max_speed_hz / 1000000U, (ts->client->max_speed_hz % 1000000U) / 100000U,
+				ts->client->max_speed_hz);
+		}
+
 		if (ret) {
 			NVT_ERR("Write_Firmware failed. (%d)\n", ret);
 			goto fail;
@@ -789,7 +848,19 @@ fail:
 		}
 	}
 
+	if (ret == 0)
+		fw_crc_fail_streak = 0;
+
 	do_gettimeofday(&end);
+	if (ts->client->max_speed_hz != orig_speed_hz) {
+		u32 prev_hz = ts->client->max_speed_hz;
+		ts->client->max_speed_hz = orig_speed_hz;
+		spi_setup(ts->client);
+		NVT_LOG("SPI speed restored after fw download: %u.%u MHz -> %u.%u MHz (%u Hz)\n",
+			prev_hz / 1000000U, (prev_hz % 1000000U) / 100000U,
+			ts->client->max_speed_hz / 1000000U, (ts->client->max_speed_hz % 1000000U) / 100000U,
+			ts->client->max_speed_hz);
+	}
 
 	return ret;
 }
@@ -915,13 +986,18 @@ int32_t nvt_update_firmware(char *firmware_name)
 	ret = nvt_get_fw_info();
 	if (ret) {
 		NVT_ERR("nvt_get_fw_info failed. (%d)\n", ret);
+		goto download_fail;
 	}
 
+	return 0;
+
 download_fail:
+	NVT_ERR("firmware update failed (%d), invalidating RAM firmware cache for clean reload\n", ret);
 	if (!IS_ERR_OR_NULL(bin_map)) {
 		kfree(bin_map);
 		bin_map = NULL;
 	}
+
 
 	update_firmware_release();
 request_firmware_fail:

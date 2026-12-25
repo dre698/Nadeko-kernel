@@ -85,7 +85,7 @@ extern const uint16_t touch_key_array[TOUCH_KEY_NUM];
 #define TOUCH_FORCE_NUM 1000
 
 /* Enable only when module have tp reset pin and connected to host */
-#define NVT_TOUCH_SUPPORT_HW_RST 0
+#define NVT_TOUCH_SUPPORT_HW_RST 1
 
 //---Customerized func.---
 #define NVT_TOUCH_PROC 1
@@ -111,6 +111,7 @@ extern const uint16_t gesture_key_array[];
 
 //---ESD Protect.---
 #define NVT_TOUCH_ESD_PROTECT 0
+#define NVT_TOUCH_DIFF_CHECK 1
 #define NVT_TOUCH_ESD_CHECK_PERIOD 1500	/* ms */
 #define NVT_TOUCH_WDT_RECOVERY 1
 
@@ -254,6 +255,7 @@ typedef enum {
 
 //---extern structures---
 extern struct nvt_ts_data *ts;
+extern bool nvt_touch_irq_asserted(void);
 
 //---extern functions---
 int32_t CTP_SPI_READ(struct spi_device *client, uint8_t *buf, uint16_t len);
@@ -276,4 +278,6 @@ int32_t nvt_write_addr(uint32_t addr, uint8_t data);
 extern void nvt_esd_check_enable(uint8_t enable);
 #endif /* #if NVT_TOUCH_ESD_PROTECT */
 
+extern uint8_t bTouchIsAwake;
+extern unsigned int spi_flash_speed_x10;
 #endif /* _LINUX_NVT_TOUCH_H */

@@ -73,10 +73,10 @@ static struct proc_dir_entry *NVT_proc_selftest_entry = NULL;
 static int8_t nvt_mp_test_result_printed = 0;
 static uint8_t fw_ver = 0;
 
-extern void nvt_change_mode(uint8_t mode);
-extern uint8_t nvt_get_fw_pipe(void);
-extern void nvt_read_mdata(uint32_t xdata_addr, uint32_t xdata_btn_addr);
-extern void nvt_get_mdata(int32_t *buf, uint8_t *m_x_num, uint8_t *m_y_num);
+extern int32_t nvt_change_mode(uint8_t mode);
+extern int32_t nvt_get_fw_pipe(void);
+extern int32_t nvt_read_mdata(uint32_t xdata_addr, uint32_t xdata_btn_addr);
+extern int32_t nvt_get_mdata(int32_t *buf, uint8_t *m_x_num, uint8_t *m_y_num);
 int32_t nvt_mp_parse_dt(struct device_node *root, const char *node_compatible);
 
 /*******************************************************
