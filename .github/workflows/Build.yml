@@ -370,7 +370,7 @@ jobs:
         run: |
           DEFCONFIG="arch/${KERNEL_ARCH}/configs/${KERNEL_DEFCONFIG}"
           sed -i '/^CONFIG_LOCALVERSION=/d;/^CONFIG_LOCALVERSION_AUTO=/d;/^# CONFIG_LOCALVERSION_AUTO/d' "$DEFCONFIG"
-          echo "CONFIG_LOCALVERSION=\"-Nadeko${VARIANT_TAGS}\"" >> "$DEFCONFIG"
+          echo "CONFIG_LOCALVERSION=\"-Nadeko-65Hz${VARIANT_TAGS}\"" >> "$DEFCONFIG"
           echo "# CONFIG_LOCALVERSION_AUTO is not set" >> "$DEFCONFIG"
           grep LOCALVERSION "$DEFCONFIG"
 
