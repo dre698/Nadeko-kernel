@@ -10,6 +10,9 @@
 name: Build Nadeko Kernel
 
 on:
+  push:
+    tags:
+      - "EOL"
   workflow_dispatch:
     inputs:
       vanilla:
@@ -72,8 +75,8 @@ env:
   KBUILD_BUILD_HOST: "dre698"
   BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
   GROUP_CHAT_ID: ${{ secrets.TELEGRAM_GROUP_CHAT_ID }}
-  THREAD_ID: ${{ inputs.thread_id }}
-  COMPILER: ${{ inputs.compiler }}
+  THREAD_ID: ${{ inputs.thread_id || '2' }}
+  COMPILER: ${{ inputs.compiler || 'neutron' }}
 
 jobs:
   setup:
@@ -86,12 +89,14 @@ jobs:
         id: m
         run: |
           ITEMS=""
+          # tag push has no inputs: build every variant
+          ALL="${{ github.event_name == 'push' }}"
           add() { ITEMS="${ITEMS:+$ITEMS,}{\"name\":\"$1\",\"ksu\":\"$2\",\"susfs\":\"$3\",\"oc\":\"$4\"}"; }
-          [ "${{ inputs.vanilla }}" = "true" ]           && add vanilla none false false
-          [ "${{ inputs.nadekosu }}" = "true" ]          && add nadekosu nadekosu false false
-          [ "${{ inputs.nadekosu_oc }}" = "true" ]       && add nadekosu-oc nadekosu false true
-          [ "${{ inputs.nadekosu_susfs }}" = "true" ]    && add nadekosu-susfs nadekosu true false
-          [ "${{ inputs.nadekosu_susfs_oc }}" = "true" ] && add nadekosu-susfs-oc nadekosu true true
+          [ "$ALL" = "true" -o "${{ inputs.vanilla }}" = "true" ]           && add vanilla none false false
+          [ "$ALL" = "true" -o "${{ inputs.nadekosu }}" = "true" ]          && add nadekosu nadekosu false false
+          [ "$ALL" = "true" -o "${{ inputs.nadekosu_oc }}" = "true" ]       && add nadekosu-oc nadekosu false true
+          [ "$ALL" = "true" -o "${{ inputs.nadekosu_susfs }}" = "true" ]    && add nadekosu-susfs nadekosu true false
+          [ "$ALL" = "true" -o "${{ inputs.nadekosu_susfs_oc }}" = "true" ] && add nadekosu-susfs-oc nadekosu true true
           if [ -z "$ITEMS" ]; then
             echo "::error::No variant selected"; exit 1
           fi
@@ -366,11 +371,10 @@ jobs:
         run: python3 .github/scripts/oc_patch.py
 
       - name: Set CONFIG_LOCALVERSION
-        if: env.SUSFS == 'true' || env.OC == 'true'
         run: |
           DEFCONFIG="arch/${KERNEL_ARCH}/configs/${KERNEL_DEFCONFIG}"
           sed -i '/^CONFIG_LOCALVERSION=/d;/^CONFIG_LOCALVERSION_AUTO=/d;/^# CONFIG_LOCALVERSION_AUTO/d' "$DEFCONFIG"
-          echo "CONFIG_LOCALVERSION=\"-Nadeko${VARIANT_TAGS}\"" >> "$DEFCONFIG"
+          echo "CONFIG_LOCALVERSION=\"-Nadeko-EOL${VARIANT_TAGS}\"" >> "$DEFCONFIG"
           echo "# CONFIG_LOCALVERSION_AUTO is not set" >> "$DEFCONFIG"
           grep LOCALVERSION "$DEFCONFIG"
 
@@ -421,7 +425,7 @@ jobs:
 
       - name: Set artifact name
         run: |
-          ARTIFACT_NAME="Nadeko${VARIANT_TAGS}${KSU_TAG}-$(date +%y%m%d)-$(date +%H%M)-${GITHUB_SHA:0:9}"
+          ARTIFACT_NAME="Nadeko-EOL${VARIANT_TAGS}${KSU_TAG}-$(date +%y%m%d)-$(date +%H%M)-${GITHUB_SHA:0:9}"
           echo "ARTIFACT_NAME=$ARTIFACT_NAME" >> $GITHUB_ENV
           echo "Artifact name: $ARTIFACT_NAME"
 
@@ -558,7 +562,7 @@ jobs:
           retention-days: 7
 
       - name: Telegram notification
-        if: always() && inputs.notify
+        if: always() && (inputs.notify || github.event_name == 'push')
         run: |
           esc() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 
@@ -612,4 +616,35 @@ jobs:
                 -F parse_mode=HTML \
                 "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage"
             fi
+          fi
+
+  release:
+    name: Publish release
+    needs: build_and_package
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: Nadeko-*
+          path: release
+          merge-multiple: true
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          rm -f release/*-prebuilts.zip
+          curl -fL --output-dir release -O https://github.com/dre698/NadekoSU/releases/download/v1.2.1/NadekoSU_v1.2.1_33530-release.apk
+          (cd release && md5sum *.zip *.apk > md5sum.txt)
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" release/* --verify-tag \
+              --title "Nadeko Kernel EOL" \
+              --notes "Final build of Nadeko Kernel for now. No updates or support."
           fi

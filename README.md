@@ -1,5 +1,7 @@
 # Nadeko Kernel
 
+> **End of life.** Nadeko Kernel is no longer maintained: no updates or support. Development may resume in the future. Final builds are on the [Releases](../../releases/tag/EOL) page.
+
 Custom Linux 4.19 (non-GKI) kernel for the Xiaomi blossom family (MT6762 / MT6765).
 
 ## Devices
@@ -39,7 +41,7 @@ OC builds raise the CPU L cluster to up to 2501 MHz.
 ## Installation
 
 1. Back up your current `boot` partition.
-2. Download the zip for the variant you want.
+2. Download the zip for the variant you want from [Releases](../../releases/tag/EOL).
 3. Flash it from a custom recovery (AnyKernel3).
 4. Reboot.
 5. For NadekoSU variants, install the [NadekoSU](https://github.com/dre698/NadekoSU) manager.
@@ -54,6 +56,8 @@ Builds run on GitHub Actions:
 2. Open **Actions → Build Nadeko Kernel → Run workflow**.
 3. Tick the variants and pick a compiler: `neutron` (default), `geopelia`, `crdroid`, `proton`, `zyc` or `greenforce`.
 4. Download the zip from the run's artifacts.
+
+Pushing the `EOL` tag builds every variant with `neutron` and publishes them to a release.
 
 Telegram notifications are optional. To use them, set the `TELEGRAM_BOT_TOKEN` and `TELEGRAM_GROUP_CHAT_ID` secrets, or untick `notify`.
 
